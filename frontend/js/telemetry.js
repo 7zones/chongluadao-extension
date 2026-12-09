@@ -8,10 +8,10 @@
  * for statistics alone. Same events and fields as the v2 extension, tagged
  * ext: 'v1', so the two can be told apart in one dashboard.
  *
- * Events are queued in chrome.storage.local and sent in batches; a failed send
- * stays queued for the next attempt. The user can turn it off in the popup.
+ * Events are queued in chrome.storage.local and sent together on the next
+ * flush; a failed send stays queued for the next attempt. The user can turn it off in the popup.
  */
-const ENDPOINT = 'https://chongluadao.vn/_a/api/batch';
+const ENDPOINT = 'https://chongluadao.vn/_a/api/send';
 const WEBSITE_ID = '97eba880-de1c-40db-ba64-18413945d8e0';
 const UNINSTALL_PAGE = 'https://chongluadao.vn/extension/uninstalled';
 const HOSTNAME = 'extension.chongluadao.vn';
@@ -24,7 +24,7 @@ export const ENABLED_KEY = 'cld_telemetry_enabled';
 
 const MAX_QUEUE = 500;
 const MAX_AGE_S = 7 * 24 * 3600;
-const BATCH_SIZE = 100;
+const BATCH_SIZE = 50;
 const FLUSH_DELAY_MS = 5000;
 
 export const TRACKABLE = [
@@ -88,7 +88,26 @@ export const track = async (name, data = {}) => {
   }
 };
 
+// 'sent' | 'drop' (never acceptable: 400/413/422) | 'retry' (offline, 404, 429, 5xx)
+const send = async (body) => {
+  try {
+    const res = await fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
+    if (res.ok) return 'sent';
+    return [400, 413, 422].includes(res.status) ? 'drop' : 'retry';
+  } catch (e) {
+    return 'retry';
+  }
+};
+
 let flushing = false;
+/** Oldest first, one event per request; stops at the first failure, keeping the rest. */
 export const flush = async () => {
   if (flushing) return;
   flushing = true;
@@ -103,33 +122,21 @@ export const flush = async () => {
       });
       if (!batch.length) return;
 
-      const body = batch.map((e) => ({
-        type: 'event',
-        payload: {
-          website: WEBSITE_ID, hostname: HOSTNAME, url: `/${e.name}`,
-          name: e.name, data: e.data, language, id, timestamp: e.ts,
-        },
-      }));
-
-      let res;
-      try {
-        res = await fetch(ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          credentials: 'omit',
-          cache: 'no-store',
-          referrerPolicy: 'no-referrer',
+      const done = new Set();
+      let stalled = false;
+      for (const e of batch) {
+        const outcome = await send({
+          type: 'event',
+          payload: {
+            website: WEBSITE_ID, hostname: HOSTNAME, url: `/${e.name}`,
+            name: e.name, data: e.data, language, id, timestamp: e.ts,
+          },
         });
-      } catch (e) {
-        return; // offline: keep the queue for the next attempt
+        if (outcome === 'retry') { stalled = true; break; }
+        done.add(e.k);
       }
-      // 400/413/422 will never be accepted: drop them rather than block the queue.
-      const undeliverable = [400, 413, 422].includes(res.status);
-      if (!res.ok && !undeliverable) return;
-
-      const sent = new Set(batch.map((e) => e.k));
-      await withQueue(async (queue) => [queue.filter((e) => !sent.has(e.k)), undefined]);
+      if (done.size) await withQueue(async (queue) => [queue.filter((e) => !done.has(e.k)), undefined]);
+      if (stalled) return;
     }
   } catch (e) {
     console.warn('telemetry flush failed', e);
