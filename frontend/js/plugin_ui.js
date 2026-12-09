@@ -18,6 +18,17 @@ const colors = {
   });
 });
 
+// Anonymous statistics: count this popup open, and the opt-out switch.
+chrome.runtime.sendMessage({type: 'CLD_TRACK', name: 'popup_open'}, () => void chrome.runtime.lastError);
+const statsBox = document.getElementById('statsEnabled');
+chrome.runtime.sendMessage({type: 'CLD_TELEMETRY_GET'}, (r) => {
+  if (chrome.runtime.lastError) return;
+  statsBox.checked = !!(r && r.enabled);
+});
+statsBox.addEventListener('change', () => {
+  chrome.runtime.sendMessage({type: 'CLD_TELEMETRY_SET', enabled: statsBox.checked}, () => void chrome.runtime.lastError);
+});
+
 chrome.tabs.query({active: true, currentWindow: true}, ([tab]) => {
   if (!tab) {
     console.error('No active tab found');

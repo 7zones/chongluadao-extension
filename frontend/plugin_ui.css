@@ -207,3 +207,13 @@ a {
 #isPhishing h2 {
   color: #cc0000;
 }
+
+.stats-optin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 8px 4px;
+  font-size: 11px;
+  opacity: 0.75;
+  cursor: pointer;
+}

@@ -2,6 +2,7 @@
 /* global psl*/
 // global variables, accessed in plugin_ui.js via chrome.extension.getBackgroundPage()
 import psl from './psl-wrapper.js';
+import { track, ensureDailyActive, setupTelemetry, trackInstalled, setTelemetryEnabled, ENABLED_KEY } from './telemetry.js';
 let isWhiteList = {};
 let isBlocked = {};
 let results = {};
@@ -176,7 +177,9 @@ const blockingFunction = (url, blackSite, tabId) => {
   chrome.tabs.update(tabId, { url: redirectUrl }, () => {
     if (chrome.runtime.lastError) {
       console.error('Error redirecting tab:', chrome.runtime.lastError);
+      return;
     }
+    track('warning_shown', { verdict: 'dangerous', by: 'db' });
   });
 
   // We no longer return a redirectUrl object, as we're handling the redirect directly
@@ -304,7 +307,8 @@ const getDomain = (url) => {
 
 
 chrome.runtime.onStartup.addListener(startup);
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
+  trackInstalled(details);
   startup();
   chrome.notifications.create({
     type: 'basic',
@@ -315,6 +319,29 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.tabs.onActivated.addListener(sendCurrentUrl);
+chrome.tabs.onActivated.addListener(() => ensureDailyActive());
+setupTelemetry();
+
+/**
+ * The blocking page's two buttons talk over ports. Without this listener
+ * nothing answered them, so neither "Đóng" nor "Tôi muốn xem" did anything.
+ * Each port is bound to the tab the blocking page is in.
+ */
+chrome.runtime.onConnect.addListener((port) => {
+  const tabId = port.sender && port.sender.tab && port.sender.tab.id;
+  if (tabId === undefined) return;
+  port.onMessage.addListener(async (msg) => {
+    if (port.name === CLOSE_TAB_PORT_NAME && msg.close_tab) {
+      track('warning_went_back', { verdict: 'dangerous' });
+      chrome.tabs.remove(tabId, () => void chrome.runtime.lastError);
+    } else if (port.name === REDIRECT_PORT_NAME && msg.redirect && /^https?:\/\//i.test(msg.redirect)) {
+      track('warning_proceeded', { verdict: 'dangerous', remember: false });
+      // safeCheck lets the next request through once when this is set.
+      await setStorageData('whiteList', true);
+      chrome.tabs.update(tabId, { url: msg.redirect }, () => void chrome.runtime.lastError);
+    }
+  });
+});
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete') {
@@ -368,6 +395,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else {
         sendResponse({ error: 'Unable to get tab information' });
       }
+      return true;
+
+    case 'CLD_TRACK':
+      // Only the popup sends this (it has no tab); content scripts do.
+      if (!sender.tab && message.name === 'popup_open') track('popup_open', { trigger: 'user' });
+      sendResponse({ success: true });
+      return false;
+
+    case 'CLD_TELEMETRY_GET':
+      chrome.storage.local.get(ENABLED_KEY, (r) => sendResponse({ enabled: r[ENABLED_KEY] !== false }));
+      return true;
+
+    case 'CLD_TELEMETRY_SET':
+      if (sender.tab) return false;
+      setTelemetryEnabled(message.enabled === true).then(() => sendResponse({ success: true }));
       return true;
 
     case 'GET_TAB_DATA':

@@ -13,7 +13,6 @@ document.getElementById('close').addEventListener('click', () => {
 });
 
 document.getElementById('allow').addEventListener('click', () => {
-  localStorage.setItem('whiteList', 'true');
   redirectPort.postMessage({redirect: message.site});
 });
 
